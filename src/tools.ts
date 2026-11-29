@@ -31,12 +31,20 @@ function fail(message: string): ToolResult {
 }
 
 /** Run an API call and normalize errors into a tool error (never throw). */
+/** Extra advice for errors a model can fix by itself. */
+export function errorHint(status: number, body: string): string {
+  if (status === 404 && /invalid page/i.test(body)) {
+    return "\nHint: this page number is past the last page. Call again with no page (page 1), and use a higher page only while the result has a 'next' link.";
+  }
+  return "";
+}
+
 async function run(fn: () => Promise<unknown>): Promise<ToolResult> {
   try {
     return ok(await fn());
   } catch (err) {
     if (err instanceof SignRequestError) {
-      return fail(`SignRequest API error ${err.status}\n${err.body}`);
+      return fail(`SignRequest API error ${err.status}\n${err.body}${errorHint(err.status, err.body)}`);
     }
     return fail(`Unexpected error: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -223,7 +231,7 @@ function validateDocSource(a: {
 }
 
 /** Server version — shown in MCP initialize and the health check. Keep in sync with package.json. */
-export const VERSION = "1.10.3";
+export const VERSION = "1.10.4";
 
 // Annotations: hints so a client knows which tools are safe to auto-run.
 // All tools call an external service, so openWorldHint is true throughout.
@@ -590,8 +598,8 @@ export function registerTools(
     "signrequest_list_templates",
     {
       description:
-        "List available templates for the team/account. Use a template's resource URL as 'template' in quick_create or create_document.",
-      inputSchema: { page: z.number().int().positive().optional() },
+        "List available templates for the team/account. Use a template's resource URL as 'template' in quick_create or create_document. Leave 'page' empty for the first page; use a higher page only while the result has a 'next' link (a page past the end gives 404 'Invalid page').",
+      inputSchema: { page: z.number().int().positive().optional().describe("Page number, from 1. Use a higher page only if the previous result has a 'next' link.") },
       annotations: { title: "List templates", ...READ_ONLY },
     },
     async ({ page }) => run(() => client.listTemplates({ page })),
