@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.4 — 2026-11-29
+
+- **Clearer "Invalid page" error.** A model asked `signrequest_list_templates` for a page past the end and got a bare 404 (doctor group 36227491e0, error id 146). The tool text now says to use `page` only while `next` exists. A 404 "Invalid page" error now adds a hint to restart at page 1.
+
 ## 1.10.3 — 2026-11-29
 
 - **Clearer `signrequest_get_template` call.** A model called it with no `uuid` (doctor group 2180c0c36f, error id 145). The tool and argument descriptions now say `uuid` is required and comes from `signrequest_list_templates`.

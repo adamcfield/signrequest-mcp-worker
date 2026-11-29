@@ -1,4 +1,16 @@
 import { describe, it, expect } from "vitest";
+import { errorHint } from "../src/tools";
+
+describe("errorHint", () => {
+  it("explains an invalid page 404", () => {
+    expect(errorHint(404, '{"detail":"Invalid page."}')).toMatch(/past the last page/);
+  });
+  it("is empty for other errors", () => {
+    expect(errorHint(404, '{"detail":"Not found."}')).toBe("");
+    expect(errorHint(500, "Invalid page")).toBe("");
+  });
+});
+
 import {
   extractFields,
   pickSigner,
