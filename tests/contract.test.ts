@@ -39,6 +39,17 @@ describe("tool-name contract (standard §4.3)", () => {
   });
 });
 
+describe("get_template guidance", () => {
+  it("says uuid is required and points to list_templates", async () => {
+    const { tools } = await (await connect()).listTools();
+    const t = tools.find((x) => x.name === "signrequest_get_template")!;
+    expect(t.description).toContain("signrequest_list_templates");
+    expect(t.inputSchema.required).toContain("uuid");
+    const props = t.inputSchema.properties as Record<string, { description?: string }>;
+    expect(props.uuid.description).toContain("Required");
+  });
+});
+
 describe("renamed tools", () => {
   it("old names are hidden from tools/list but still callable", async () => {
     vi.stubGlobal(

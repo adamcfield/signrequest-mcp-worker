@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.3 — 2026-11-29
+
+- **Clearer `signrequest_get_template` call.** A model called it with no `uuid` (doctor group 2180c0c36f, error id 145). The tool and argument descriptions now say `uuid` is required and comes from `signrequest_list_templates`.
+
 ## 1.10.2 — 2026-11-23
 
 - **Connector icon in claude.ai.** claude.ai showed the generic placeholder for this connector: it only uses a `serverInfo.icons` entry that is an inline PNG/JPEG `data:` URI, 64–128 px and under 10 KB (it never fetches an icon URL, drops SVGs, and its favicon fallback looks up `workers.dev`). `initialize` now lists the service logo that way, first (`src/server-icon.ts`, fleet copy). `test/server-icon.test.ts` pins the format and size. A connected connector may need Disconnect → Connect to show it.

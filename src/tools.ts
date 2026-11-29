@@ -223,7 +223,7 @@ function validateDocSource(a: {
 }
 
 /** Server version — shown in MCP initialize and the health check. Keep in sync with package.json. */
-export const VERSION = "1.10.2";
+export const VERSION = "1.10.3";
 
 // Annotations: hints so a client knows which tools are safe to auto-run.
 // All tools call an external service, so openWorldHint is true throughout.
@@ -601,8 +601,10 @@ export function registerTools(
     "signrequest_get_template",
     {
       description:
-        "Get a single template by UUID — its fields and resource URL. Use that URL as 'template' in quick_create/create_document.",
-      inputSchema: { uuid: z.string().describe("Template UUID.") },
+        "Get a single template by UUID — its fields and resource URL. Use that URL as 'template' in quick_create/create_document. 'uuid' is required: call signrequest_list_templates first and take the UUID from the template's 'uuid' field (or the last part of its URL).",
+      inputSchema: {
+        uuid: z.string().describe("Required. Template UUID, from signrequest_list_templates."),
+      },
       annotations: { title: "Get template", ...READ_ONLY },
     },
     async ({ uuid }) => run(() => client.getTemplate(uuid)),
