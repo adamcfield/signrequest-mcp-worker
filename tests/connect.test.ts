@@ -5,7 +5,11 @@ import { readFileSync } from "node:fs";
 import { SignRequestClient } from "../src/signrequest.js";
 import { registerTools, VERSION } from "../src/tools.js";
 import {
+  allowedRedirect,
   clientOptions,
+  encodeState,
+  loginCookieState,
+  loginRedirect,
   credentialInfo,
   handleAuthorize,
   handleManaged,
@@ -231,6 +235,42 @@ describe("connect page (paste your own API token)", () => {
     const res = await post(w, "/authorize", { state, action: "login" });
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toMatch(/^https:\/\/signrequest\.com\/api\/v1\/oauth2\/authorize\//);
+  });
+
+  it("refuses a redirect URI outside claude.ai, claude.com and loopback", async () => {
+    const env: Env = { OAUTH_KV: memKV(), SR_CLIENT_ID: "cid", SR_CLIENT_SECRET: "cs" };
+    const w = worker(env);
+    const evil = "https://evil.example.com/cb";
+    const res = await w(
+      new Request("https://w/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ redirect_uris: [evil], token_endpoint_auth_method: "none", client_name: "Claude" }),
+      }),
+    );
+    const clientId = ((await res.json()) as any).client_id;
+    const { challenge } = await pkce();
+    const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: evil, state: "s1", code_challenge: challenge, code_challenge_method: "S256", resource: RESOURCE });
+    expect((await w(new Request(`https://w/authorize?${q}`))).status).toBe(400);
+    // A hand-made state for that client is refused on POST too (login and token).
+    const state = encodeState({ responseType: "code", clientId, redirectUri: evil, scope: [], state: "s1", codeChallenge: challenge, codeChallengeMethod: "S256" } as never);
+    expect((await post(w, "/authorize", { state, action: "login" })).status).toBe(400);
+    expect((await post(w, "/authorize", { state, action: "token", token: "tok" })).status).toBe(400);
+    expect(allowedRedirect("https://claude.ai/api/mcp/auth_callback")).toBe(true);
+    expect(allowedRedirect("http://localhost:6274/oauth/callback")).toBe(true);
+    for (const u of ["https://claude.ai.evil.example/cb", "http://claude.ai/cb", "https://claude.ai:8443/cb", "https://u:p@claude.ai/cb", "javascript:alert(1)"]) {
+      expect(allowedRedirect(u), u).toBe(false);
+    }
+  });
+
+  it("the login hand-off binds its state to this browser with a cookie", async () => {
+    const env: Env = { OAUTH_KV: memKV(), SR_CLIENT_ID: "cid" };
+    const res = await loginRedirect(new Request("https://w/authorize", { method: "POST" }), env as never, { clientId: "c" } as never, "https://signrequest.com/api/v1/oauth2/authorize/");
+    expect(res.status).toBe(302);
+    const state = new URL(res.headers.get("location")!).searchParams.get("state")!;
+    expect(res.headers.get("set-cookie")).toBe(`sr_login=${state}; Path=/callback; Max-Age=600; HttpOnly; Secure; SameSite=Lax`);
+    expect(await env.OAUTH_KV.get(`sr_state:${state}`)).toContain('"clientId":"c"');
+    expect(loginCookieState(new Request("https://w/callback", { headers: { cookie: `a=1; sr_login=${state}` } }))).toBe(state);
   });
 
   it("health is ok without the login app (API tokens always work)", async () => {

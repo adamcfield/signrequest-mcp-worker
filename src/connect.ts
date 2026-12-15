@@ -77,6 +77,16 @@ export function credentialSource(p: GrantProps | undefined): "managed" | "api_to
   return p?.accessToken ? "signrequest_login" : "none";
 }
 
+/**
+ * Whether a request's grant may use an MCP session opened by another grant's props. API tokens
+ * (own or the organisation's) must match exactly, with their team. A SignRequest login's access
+ * token changes on every refresh, so for a login only the kind of credential is compared.
+ */
+export function sameGrantCredential(a: GrantProps, b: GrantProps): boolean {
+  if (a.apiToken || b.apiToken) return a.apiToken === b.apiToken && (a.team ?? null) === (b.team ?? null);
+  return !!a.accessToken === !!b.accessToken;
+}
+
 /** first4…last4, never the whole token. */
 export function maskToken(t: string | undefined): string | null {
   if (!t) return null;
@@ -95,6 +105,59 @@ export const FORM_ACTION = [
   "http://localhost:*",
   "http://127.0.0.1:*",
 ].join(" ");
+
+/**
+ * Redirect URIs this connector completes a grant for (standard §3A): claude.ai, claude.com and
+ * loopback for local clients, the same hosts FORM_ACTION lets the browser go to.
+ */
+export function allowedRedirect(uri: string | undefined): boolean {
+  let u: URL;
+  try {
+    u = new URL(String(uri ?? ""));
+  } catch {
+    return false;
+  }
+  if (u.username || u.password) return false;
+  if (u.protocol === "https:") return (u.hostname === "claude.ai" || u.hostname === "claude.com") && !u.port;
+  return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+}
+
+/** Login hand-off: the browser that started it carries this cookie back to /callback. */
+export const LOGIN_COOKIE = "sr_login";
+export const LOGIN_STATE_TTL_SECONDS = 600;
+
+/** The login state from this browser's cookie, or "" when there is none. */
+export function loginCookieState(request: Request): string {
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === LOGIN_COOKIE) return part.slice(i + 1).trim();
+  }
+  return "";
+}
+
+/**
+ * Login mode: keep Claude's auth request under a random single-use state (10 minutes) and hand
+ * off to SignRequest's login. The state is also set as a cookie: /callback accepts it only from
+ * the browser that clicked "Sign in with SignRequest" here.
+ */
+export async function loginRedirect(request: Request, env: ConnectEnv, reqInfo: AuthRequest, authorizeUrl: string): Promise<Response> {
+  const state = crypto.randomUUID();
+  await env.OAUTH_KV.put(`sr_state:${state}`, JSON.stringify(reqInfo), { expirationTtl: LOGIN_STATE_TTL_SECONDS });
+  const url = new URL(authorizeUrl);
+  url.searchParams.set("client_id", env.SR_CLIENT_ID ?? "");
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "read write");
+  url.searchParams.set("state", state);
+  url.searchParams.set("redirect_uri", `${new URL(request.url).origin}/callback`);
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: url.toString(),
+      "set-cookie": `${LOGIN_COOKIE}=${state}; Path=/callback; Max-Age=${LOGIN_STATE_TTL_SECONDS}; HttpOnly; Secure; SameSite=Lax`,
+      "cache-control": "no-store",
+    },
+  });
+}
 
 /** An error/notice page in the fleet look. */
 export function page(title: string, message: string, status = 200, formAction = FORM_ACTION): Response {
@@ -243,7 +306,9 @@ export async function handleAuthorize(
     } catch {
       return page("Connection failed", "Invalid OAuth request. Start again from Claude.", 400);
     }
-    if (!reqInfo.clientId) return page("Connection failed", "Invalid OAuth request. Start again from Claude.", 400);
+    if (!reqInfo.clientId || !allowedRedirect(reqInfo.redirectUri)) {
+      return page("Connection failed", "Invalid OAuth request. Start again from Claude.", 400);
+    }
     const client = await env.OAUTH_PROVIDER.lookupClient(reqInfo.clientId);
     return connectPage(encodeState(reqInfo), { clientName: client?.clientName, login });
   }
@@ -254,7 +319,7 @@ export async function handleAuthorize(
   const reqInfo = decodeState(state);
   // Re-check the client/redirect pair server-side; the form field is client-controlled.
   const client = reqInfo?.clientId ? await env.OAUTH_PROVIDER.lookupClient(reqInfo.clientId) : null;
-  if (!reqInfo || !client || !client.redirectUris.includes(reqInfo.redirectUri)) {
+  if (!reqInfo || !client || !client.redirectUris.includes(reqInfo.redirectUri) || !allowedRedirect(reqInfo.redirectUri)) {
     return page("Connection failed", "Invalid OAuth request. Start again from Claude.", 400);
   }
   const clientName = client.clientName;

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.5 — 2026-12-15
+
+- **Session binding.** An MCP session now stays bound to the credential that opened it. A request with another credential gets 404 "Session not found", and the client opens a new session. Internal calls without a credential no longer change the session's credential.
+- **Tighter validation of ids in API paths.** Document, request, template, event, webhook, team and attachment ids are encoded as one path segment. Ids that are only `.` or `..` are refused.
+- **Tighter OAuth checks.** The connect page completes a grant only for redirect URIs on claude.ai, claude.com or loopback. The SignRequest login can finish only in the browser that started it (a short-lived cookie). The token exchange with SignRequest has a 10 s timeout and does not follow redirects.
+- **Client hardening.** API calls do not follow redirects. A `Retry-After` wait is capped at 20 s. An invalid `SIGNREQUEST_MAX_RETRIES` value falls back to 3 retries (at most 10).
+- **New `dry_run`** on `signrequest_delete_document` and `signrequest_cancel`: a preview that changes nothing.
+- `signrequest_get_signed_pdf` returns the signing-log PDF URL in `signing_log_url` (it returned the whole object).
+- `@cloudflare/workers-oauth-provider` is pinned to an exact version.
+
 ## 1.10.4 — 2026-11-29
 
 - **Clearer "Invalid page" error.** A model asked `signrequest_list_templates` for a page past the end and got a bare 404 (doctor group 36227491e0, error id 146). The tool text now says to use `page` only while `next` exists. A 404 "Invalid page" error now adds a hint to restart at page 1.

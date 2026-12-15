@@ -29,7 +29,7 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SignRequestClient } from "./signrequest.js";
 import { registerTools, VERSION } from "./tools.js";
-import { byoBaseUrl, byoCredential, type Props } from "./byo.js";
+import { SESSION_MISMATCH, byoBaseUrl, byoCredential, isSessionMismatch, sameCredential, sessionNotFound, type Props } from "./byo.js";
 
 declare global {
   namespace Cloudflare {
@@ -81,14 +81,19 @@ export class SignRequestMCP extends McpAgent<Env, unknown, Props> {
     });
   }
 
-  // Every request re-sends its props (agents' getAgentByName). Replace the session's props
-  // whenever the presented credential differs — including back to {} for the fallback — so
-  // the token in use is always the one on THIS request. Internal API: re-check on agents
-  // upgrades (tests/oauth.test.ts guards the hook).
+  // Every request re-sends its props (agents' getAgentByName). A session is bound to the
+  // credential that opened it: a request that presents a different one (another caller who knows
+  // the session id) is refused with SESSION_MISMATCH, and the client starts a new session (404).
+  // Calls without props (agents' own internal calls, e.g. the session DELETE) never change the
+  // credential: a caller's own-token session must never fall back to the team token.
+  // Internal API: re-check on agents upgrades (tests/oauth.test.ts guards the hook).
   override async __unsafe_ensureInitialized(props?: Props): Promise<void> {
-    await super.__unsafe_ensureInitialized(props);
-    const next = props ?? {};
-    if (next.token !== this.props?.token || next.team !== this.props?.team) {
+    if (props === undefined) return super.__unsafe_ensureInitialized();
+    const next = props;
+    const bound = this.props ?? (await this.ctx.storage.get<Props>("props"));
+    if (bound && !sameCredential(bound, next)) throw new Error(SESSION_MISMATCH);
+    await super.__unsafe_ensureInitialized(next);
+    if (!sameCredential(this.props ?? {}, next)) {
       await this.updateProps(next);
     }
   }
@@ -159,11 +164,17 @@ export default {
       props,
     } as unknown as ExecutionContext;
 
-    if (url.pathname === "/mcp") {
-      return SignRequestMCP.serve("/mcp").fetch(request, env, sctx);
-    }
-    if (url.pathname === "/sse" || url.pathname === "/sse/message") {
-      return SignRequestMCP.serveSSE("/sse").fetch(request, env, sctx);
+    try {
+      if (url.pathname === "/mcp") {
+        return await SignRequestMCP.serve("/mcp").fetch(request, env, sctx);
+      }
+      if (url.pathname === "/sse" || url.pathname === "/sse/message") {
+        return await SignRequestMCP.serveSSE("/sse").fetch(request, env, sctx);
+      }
+    } catch (e) {
+      // The session belongs to another credential: answer like an unknown session (MCP spec).
+      if (isSessionMismatch(e)) return sessionNotFound();
+      throw e;
     }
     return new Response("Not found", { status: 404 });
   },
