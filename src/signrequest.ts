@@ -22,6 +22,21 @@ export class SignRequestError extends Error {
   }
 }
 
+/** Longest wait a Retry-After header may ask for before one retry (ms). */
+export const MAX_RETRY_AFTER_MS = 20_000;
+
+/**
+ * One path segment from a caller-supplied id (uuid, team subdomain). Encoded, so "/", "?" and
+ * "#" can't reach another API path, and "." / ".." (which the URL parser resolves) are refused.
+ */
+export function seg(id: string): string {
+  const v = String(id ?? "");
+  if (v === "" || v === "." || v === ".." || v.length > 200) {
+    throw new Error(`Invalid id ${JSON.stringify(v.slice(0, 40))}: pass the plain UUID (or team subdomain).`);
+  }
+  return encodeURIComponent(v);
+}
+
 /**
  * Run an async fn over `items` with bounded concurrency, preserving input order.
  * Enterprise batch ops (campaign rollups, bulk send) use this so we never open
@@ -183,7 +198,9 @@ export class SignRequestClient {
     this.token = opts.token;
     this.authScheme = opts.authScheme ?? "Token";
     this.baseUrl = opts.baseUrl ?? DEFAULT_BASE_URL;
-    this.maxRetries = opts.maxRetries ?? 3;
+    // A bad SIGNREQUEST_MAX_RETRIES ("abc" -> NaN) must not mean "retry forever".
+    const r = opts.maxRetries;
+    this.maxRetries = r !== undefined && Number.isInteger(r) && r >= 0 ? Math.min(r, 10) : 3;
     this.timeoutMs = opts.timeoutMs ?? 30000;
     this.backoffBaseMs = opts.backoffBaseMs ?? 1000;
   }
@@ -192,8 +209,8 @@ export class SignRequestClient {
   private backoff(attempt: number, retryAfter: string | null): Promise<void> {
     let delayMs: number;
     const secs = retryAfter ? Number(retryAfter) : NaN;
-    if (Number.isFinite(secs)) {
-      delayMs = secs * 1000;
+    if (Number.isFinite(secs) && secs >= 0) {
+      delayMs = Math.min(secs * 1000, MAX_RETRY_AFTER_MS);
     } else {
       delayMs = Math.min(this.backoffBaseMs * 2 ** attempt, 8000);
     }
@@ -235,6 +252,8 @@ export class SignRequestClient {
           headers,
           body: body !== undefined ? JSON.stringify(body) : undefined,
           signal: controller.signal,
+          // Never follow a redirect: the Authorization header must stay on the API host.
+          redirect: "manual",
         });
         clearTimeout(timer);
 
@@ -274,14 +293,14 @@ export class SignRequestClient {
     return this.request("POST", "/documents/", params);
   }
   getDocument(uuid: string) {
-    return this.request("GET", `/documents/${uuid}/`);
+    return this.request("GET", `/documents/${seg(uuid)}/`);
   }
   listDocuments(query?: ListQuery) {
     return this.request("GET", `/documents/${this.buildQuery(query)}`);
   }
   /** Permanently delete a document (and its signature requests). Irreversible. */
   deleteDocument(uuid: string) {
-    return this.request("DELETE", `/documents/${uuid}/`);
+    return this.request("DELETE", `/documents/${seg(uuid)}/`);
   }
 
   // ---- SignRequests ----
@@ -292,22 +311,22 @@ export class SignRequestClient {
     return this.request("POST", "/signrequest-quick-create/", params);
   }
   getSignRequest(uuid: string) {
-    return this.request("GET", `/signrequests/${uuid}/`);
+    return this.request("GET", `/signrequests/${seg(uuid)}/`);
   }
   listSignRequests(query?: ListQuery) {
     return this.request("GET", `/signrequests/${this.buildQuery(query)}`);
   }
   cancel(uuid: string) {
-    return this.request("POST", `/signrequests/${uuid}/cancel_signrequest/`, {});
+    return this.request("POST", `/signrequests/${seg(uuid)}/cancel_signrequest/`, {});
   }
   resend(uuid: string) {
-    return this.request("POST", `/signrequests/${uuid}/resend_signrequest_email/`, {});
+    return this.request("POST", `/signrequests/${seg(uuid)}/resend_signrequest_email/`, {});
   }
   forwardSigner(
     uuid: string,
     params: { signer_email_to_forward: string; signer_email_to_forward_to: string; forwarded_reason?: string },
   ) {
-    return this.request("POST", `/signrequests/${uuid}/forward_signer/`, params);
+    return this.request("POST", `/signrequests/${seg(uuid)}/forward_signer/`, params);
   }
 
   // ---- Templates ----
@@ -315,7 +334,7 @@ export class SignRequestClient {
     return this.request("GET", `/templates/${this.buildQuery(query)}`);
   }
   getTemplate(uuid: string) {
-    return this.request("GET", `/templates/${uuid}/`);
+    return this.request("GET", `/templates/${seg(uuid)}/`);
   }
 
   // ---- Events (webhook delivery log) ----
@@ -323,7 +342,7 @@ export class SignRequestClient {
     return this.request("GET", `/events/${this.buildQuery(query)}`);
   }
   getEvent(uuid: string) {
-    return this.request("GET", `/events/${uuid}/`);
+    return this.request("GET", `/events/${seg(uuid)}/`);
   }
 
   // ---- Teams ----
@@ -334,23 +353,23 @@ export class SignRequestClient {
     return this.request("GET", `/team-members/${this.buildQuery(query)}`);
   }
   getTeamMember(uuid: string) {
-    return this.request("GET", `/team-members/${uuid}/`);
+    return this.request("GET", `/team-members/${seg(uuid)}/`);
   }
   getTeam(subdomain: string) {
-    return this.request("GET", `/teams/${encodeURIComponent(subdomain)}/`);
+    return this.request("GET", `/teams/${seg(subdomain)}/`);
   }
   createTeam(params: TeamParams & { name: string; subdomain: string }) {
     return this.request("POST", "/teams/", params);
   }
   updateTeam(subdomain: string, params: TeamParams) {
-    return this.request("PATCH", `/teams/${encodeURIComponent(subdomain)}/`, params);
+    return this.request("PATCH", `/teams/${seg(subdomain)}/`, params);
   }
   /** Delete a team. Irreversible. */
   deleteTeam(subdomain: string) {
-    return this.request("DELETE", `/teams/${encodeURIComponent(subdomain)}/`);
+    return this.request("DELETE", `/teams/${seg(subdomain)}/`);
   }
   inviteTeamMember(subdomain: string, params: { email: string; is_admin?: boolean; is_owner?: boolean }) {
-    return this.request("POST", `/teams/${encodeURIComponent(subdomain)}/invite_member/`, params);
+    return this.request("POST", `/teams/${seg(subdomain)}/invite_member/`, params);
   }
 
   // ---- Webhook subscriptions ----
@@ -358,18 +377,18 @@ export class SignRequestClient {
     return this.request("GET", `/webhooks/${this.buildQuery(query)}`);
   }
   getWebhook(uuid: string) {
-    return this.request("GET", `/webhooks/${uuid}/`);
+    return this.request("GET", `/webhooks/${seg(uuid)}/`);
   }
   createWebhook(params: WebhookParams) {
     return this.request("POST", "/webhooks/", params);
   }
   /** PATCH (partial) by default; `replace` uses PUT, which needs event_type + callback_url. */
   updateWebhook(uuid: string, params: Partial<WebhookParams>, replace = false) {
-    return this.request(replace ? "PUT" : "PATCH", `/webhooks/${uuid}/`, params);
+    return this.request(replace ? "PUT" : "PATCH", `/webhooks/${seg(uuid)}/`, params);
   }
   /** Delete a webhook subscription. Irreversible. */
   deleteWebhook(uuid: string) {
-    return this.request("DELETE", `/webhooks/${uuid}/`);
+    return this.request("DELETE", `/webhooks/${seg(uuid)}/`);
   }
   /** Every webhook subscription, following pagination. */
   listAllWebhooks(cap = 500): Promise<unknown[]> {
@@ -402,7 +421,7 @@ export class SignRequestClient {
     return this.request("GET", `/document-attachments/${this.buildQuery(query)}`);
   }
   getDocumentAttachment(uuid: string) {
-    return this.request("GET", `/document-attachments/${uuid}/`);
+    return this.request("GET", `/document-attachments/${seg(uuid)}/`);
   }
 
   // ---- Search ----

@@ -47,13 +47,17 @@ import {
   handleAuthorize,
   handleManaged,
   healthBody,
+  loginCookieState,
   loginMode,
+  loginRedirect,
   managed,
   page,
+  sameGrantCredential,
   SCOPES,
   type ConnectEnv,
   type GrantProps,
 } from "./connect.js";
+import { SESSION_MISMATCH, isSessionMismatch, sessionNotFound } from "./byo.js";
 export { EmaKeyStore } from "./managed-auth.js";
 
 // Reuses the bearer worker's global Cloudflare.Env (MCP_OBJECT, SIGNREQUEST_FROM_EMAIL,
@@ -75,7 +79,8 @@ interface Env extends Cloudflare.Env {
 type Props = GrantProps;
 
 const SR_OAUTH = "https://signrequest.com/api/v1/oauth2";
-const STATE_TTL_SECONDS = 600;
+/** SignRequest's token endpoint must answer within this time (login and refresh). */
+const TOKEN_TIMEOUT_MS = 10_000;
 
 type AuthRequest = Awaited<ReturnType<OAuthHelpers["parseAuthRequest"]>>;
 
@@ -100,9 +105,14 @@ export class SignRequestMCP extends McpAgent<Env, unknown, Props> {
 
   // Props normally reach the agent only once, at start. Every request re-sends the
   // current grant's props through this hook (agents' getAgentByName), so pick up a
-  // refreshed SignRequest token immediately. Internal API: re-check on agents upgrades
-  // (tests/oauth.test.ts fails if it disappears).
+  // refreshed SignRequest token immediately. A session stays bound to the credential that
+  // opened it (sameGrantCredential): a request with another one is refused (404, new session).
+  // Calls without props (agents' internal calls) change nothing. Internal API: re-check on
+  // agents upgrades (tests/oauth.test.ts fails if it disappears).
   override async __unsafe_ensureInitialized(props?: Props): Promise<void> {
+    if (props === undefined) return super.__unsafe_ensureInitialized();
+    const bound = this.props ?? (await this.ctx.storage.get<Props>("props"));
+    if (bound && !sameGrantCredential(bound, props)) throw new Error(SESSION_MISMATCH);
     await super.__unsafe_ensureInitialized(props);
     if (
       (props?.accessToken && props.accessToken !== this.props?.accessToken) ||
@@ -112,6 +122,19 @@ export class SignRequestMCP extends McpAgent<Env, unknown, Props> {
     }
   }
 }
+
+/** The MCP handler; a request for a session of another credential gets the MCP "unknown session" answer. */
+const mcpHandler = SignRequestMCP.serve("/mcp");
+const mcpApi = {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    try {
+      return await mcpHandler.fetch(request, env, ctx);
+    } catch (e) {
+      if (isSessionMismatch(e)) return sessionNotFound();
+      throw e;
+    }
+  },
+};
 
 function errorPage(message: string, status = 400): Response {
   return page("Couldn't connect to SignRequest", `${message} Close this tab and try connecting again from Claude.`, status);
@@ -134,6 +157,8 @@ async function srToken(env: Env, params: Record<string, string>): Promise<SrToke
       client_id: env.SR_CLIENT_ID ?? "",
       client_secret: env.SR_CLIENT_SECRET ?? "",
     }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
   });
   const text = await res.text();
   if (res.status === 400 || res.status === 401) {
@@ -164,23 +189,19 @@ function propsFromToken(t: SrTokenResponse, previous?: Props): Props {
 const ttlFor = (t: SrTokenResponse): number => Math.max(60, (t.expires_in ?? 36000) - 300);
 
 /** Login mode: stash Claude's auth request under a random state and hand off to SignRequest. */
-async function redirectToSignRequest(request: Request, env: ConnectEnv, reqInfo: AuthRequest): Promise<Response> {
-  const state = crypto.randomUUID();
-  await env.OAUTH_KV.put(`sr_state:${state}`, JSON.stringify(reqInfo), { expirationTtl: STATE_TTL_SECONDS });
-  const url = new URL(`${SR_OAUTH}/authorize/`);
-  url.searchParams.set("client_id", env.SR_CLIENT_ID ?? "");
-  url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", "read write");
-  url.searchParams.set("state", state);
-  url.searchParams.set("redirect_uri", `${new URL(request.url).origin}/callback`);
-  return Response.redirect(url.toString(), 302);
+function redirectToSignRequest(request: Request, env: ConnectEnv, reqInfo: AuthRequest): Promise<Response> {
+  return loginRedirect(request, env, reqInfo, `${SR_OAUTH}/authorize/`);
 }
 
 async function handleCallback(request: Request, env: Env): Promise<Response> {
   if (!loginMode(env)) return new Response("Not found", { status: 404 });
   const url = new URL(request.url);
   const state = url.searchParams.get("state") ?? "";
-  const stored = state ? await env.OAUTH_KV.get(`sr_state:${state}`) : null;
+  // Only the browser that started the sign-in on our page may finish it (no sign-in by link).
+  if (!state || loginCookieState(request) !== state) {
+    return errorPage("This sign-in was not started in this browser.");
+  }
+  const stored = await env.OAUTH_KV.get(`sr_state:${state}`);
   if (!stored) return errorPage("The sign-in request expired or was already used.");
   await env.OAUTH_KV.delete(`sr_state:${state}`);
   const reqInfo = JSON.parse(stored) as AuthRequest;
@@ -257,7 +278,7 @@ export default new OAuthProvider({
   // Streamable HTTP only: every API route must sit under the resource path, and
   // claude.ai uses /mcp. Legacy SSE stays on the bearer worker.
   apiHandlers: {
-    "/mcp": SignRequestMCP.serve("/mcp"),
+    "/mcp": mcpApi as never,
   },
   resourceMetadata: { resource: resourceFor(workerEnv as unknown as { MCP_RESOURCE?: string }) },
   defaultHandler: defaultHandler as never,

@@ -24,3 +24,21 @@ export function byoCredential(request: Request, env: { MCP_BYO_KEYS?: string }):
 export function byoBaseUrl(props: Props): string | undefined {
   return props.team ? `https://${props.team}.signrequest.com/api/v1` : undefined;
 }
+
+/** Thrown inside the agent when a request presents another credential than the session's own. */
+export const SESSION_MISMATCH = "signrequest-mcp: session belongs to another credential";
+
+/** Same SignRequest credential (token + team), or both the worker's fallback ({}). */
+export function sameCredential(a: Props, b: Props): boolean {
+  return (a.token ?? null) === (b.token ?? null) && (a.team ?? null) === (b.team ?? null);
+}
+
+/** True for the SESSION_MISMATCH error, also after it crossed the Durable Object RPC boundary. */
+export function isSessionMismatch(e: unknown): boolean {
+  return e instanceof Error && e.message.includes(SESSION_MISMATCH);
+}
+
+/** The MCP answer for an unknown session: the client starts a new one. */
+export function sessionNotFound(): Response {
+  return Response.json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null }, { status: 404 });
+}

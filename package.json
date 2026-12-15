@@ -1,6 +1,6 @@
 {
   "name": "signrequest-mcp-worker",
-  "version": "1.10.4",
+  "version": "1.10.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,7 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
-    "@cloudflare/workers-oauth-provider": "^1.2.4",
+    "@cloudflare/workers-oauth-provider": "1.2.4",
     "@modelcontextprotocol/sdk": "1.32.1",
     "agents": "0.30.1",
     "zod": "^4.6.7"

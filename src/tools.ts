@@ -231,7 +231,7 @@ function validateDocSource(a: {
 }
 
 /** Server version — shown in MCP initialize and the health check. Keep in sync with package.json. */
-export const VERSION = "1.10.4";
+export const VERSION = "1.10.5";
 
 // Annotations: hints so a client knows which tools are safe to auto-run.
 // All tools call an external service, so openWorldHint is true throughout.
@@ -519,8 +519,11 @@ export function registerTools(
     "signrequest_cancel",
     {
       description:
-        "Cancel a signature request by UUID. Signers who haven't signed yet lose access. Only works if not already fully signed/declined.",
-      inputSchema: { uuid: z.string() },
+        "Cancel a signature request by UUID. Signers who haven't signed yet lose access. Only works if not already fully signed/declined. Use dry_run to see what would be cancelled.",
+      inputSchema: {
+        uuid: z.string(),
+        dry_run: z.boolean().optional().describe("Preview only: return the signature request without cancelling it."),
+      },
       annotations: {
         title: "Cancel signature request",
         readOnlyHint: false,
@@ -529,7 +532,10 @@ export function registerTools(
         openWorldHint: true,
       },
     },
-    async ({ uuid }) => run(() => client.cancel(uuid)),
+    async ({ uuid, dry_run }) =>
+      dry_run
+        ? run(async () => ({ dry_run: true, would_cancel: await client.getSignRequest(uuid) }))
+        : run(() => client.cancel(uuid)),
   );
 
   writeTool(
@@ -889,7 +895,7 @@ export function registerTools(
     "signrequest_get_team",
     {
       description: "Get one team by subdomain — settings incl. events_callback_url, members, branding.",
-      inputSchema: { subdomain: z.string().describe("Team subdomain, e.g. 'voltasolar'.") },
+      inputSchema: { subdomain: z.string().describe("Team subdomain, e.g. 'acme'.") },
       annotations: { title: "Get team", ...READ_ONLY },
     },
     async ({ subdomain }) => run(() => client.getTeam(subdomain)),
@@ -1055,8 +1061,11 @@ export function registerTools(
     "signrequest_delete_document",
     {
       description:
-        "Permanently DELETE a document by UUID — also removes its signature requests and the stored file. Irreversible; use with care.",
-      inputSchema: { uuid: z.string().describe("Document UUID to delete.") },
+        "Permanently DELETE a document by UUID — also removes its signature requests and the stored file. Irreversible; use with care. Use dry_run to see what would be deleted.",
+      inputSchema: {
+        uuid: z.string().describe("Document UUID to delete."),
+        dry_run: z.boolean().optional().describe("Preview only: return the document summary without deleting it."),
+      },
       annotations: {
         title: "Delete document",
         readOnlyHint: false,
@@ -1065,7 +1074,10 @@ export function registerTools(
         openWorldHint: true,
       },
     },
-    async ({ uuid }) => run(() => client.deleteDocument(uuid)),
+    async ({ uuid, dry_run }) =>
+      dry_run
+        ? run(async () => ({ dry_run: true, would_delete: compactDoc((await client.getDocument(uuid)) as AnyRec) }))
+        : run(() => client.deleteDocument(uuid)),
   );
 
   writeTool(
@@ -1230,7 +1242,8 @@ export function registerTools(
           name: doc.name,
           status: readableStatus(doc.status),
           signed_pdf_url: doc.pdf ?? null,
-          signing_log_url: doc.signing_log ?? null,
+          // signing_log is an object ({ pdf, security_hash }), not a URL.
+          signing_log_url: (doc.signing_log as AnyRec | undefined)?.pdf ?? null,
         };
       }),
   );

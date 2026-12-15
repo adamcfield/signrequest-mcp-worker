@@ -131,7 +131,7 @@ Send a signature request for an **existing** document. *Write · sends email.* F
 |------|---------|-------|-------|
 | `signrequest_get_document` | Get a document — compact summary by default (status, signers, signed-PDF + signing-log URLs, callback URL); `compact=false` for the full object | `uuid`, `compact?` | read-only |
 | `signrequest_list_documents` | List documents (most recent first) | `page?`, `external_id?` | read-only |
-| `signrequest_delete_document` | **Permanently delete** a document + its signature requests + stored file | `uuid` | **destructive** |
+| `signrequest_delete_document` | **Permanently delete** a document + its signature requests + stored file | `uuid`, `dry_run` | **destructive** |
 | `signrequest_list_templates` | List templates; use a template's resource URL as `template` above | `page?` | read-only |
 | `signrequest_get_template` | Get one template by UUID — its fields and resource URL | `uuid` | read-only |
 | `signrequest_search_documents` | Fast search — filter by `signer_emails`, `q`, `name`, `status` (no blind paging) | filters | read-only |
