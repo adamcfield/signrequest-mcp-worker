@@ -1,3 +1,5 @@
+> **Moved.** This code now lives in [adamcfield/mcp-workers](https://github.com/adamcfield/mcp-workers/tree/main/workers/signrequest). This repo is archived and read-only.
+
 # signrequest-mcp-worker
 
 The [SignRequest](https://signrequest.com) e-signature API exposed as a **remote [MCP](https://modelcontextprotocol.io) server**, running as a **Cloudflare Worker** (Streamable HTTP + SSE). Built on the [`agents`](https://github.com/cloudflare/agents) `McpAgent`.
